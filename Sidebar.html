@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Google Sans', Roboto, Arial, sans-serif; font-size: 13px; padding: 12px; margin: 0; color: #202124; }
+
+    h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; text-transform: uppercase;
+         letter-spacing: 0.5px; color: #5f6368; border-bottom: 1px solid #e8eaed; padding-bottom: 4px; }
+
+    .section-list { margin: 0; padding: 0; list-style: none; }
+    .section-item { padding: 4px 0; line-height: 1.4; }
+    .section-num { font-weight: 600; color: #1a73e8; font-family: 'Roboto Mono', monospace; font-size: 12px;
+                   display: inline-block; min-width: 40px; }
+    .section-text { color: #3c4043; }
+
+    .ref-card { background: #f8f9fa; border: 1px solid #e8eaed; border-radius: 8px;
+                padding: 10px; margin-bottom: 8px; }
+    .ref-card.stale { border-color: #fce8e6; background: #fef7f6; }
+    .ref-context { color: #5f6368; font-size: 12px; line-height: 1.5; word-break: break-word; margin-bottom: 6px; }
+    .ref-context mark { background: #e8f0fe; color: #1a73e8; font-weight: 600; border-radius: 2px; padding: 0 2px; }
+    .ref-card.stale .ref-context mark { background: #fce8e6; color: #c5221f; }
+
+    select { width: 100%; font-size: 12px; padding: 4px 6px; border: 1px solid #dadce0;
+             border-radius: 4px; background: #fff; color: #202124; }
+
+    .btn { display: block; width: 100%; padding: 8px 16px; border: none; border-radius: 4px;
+           font-size: 13px; font-weight: 500; cursor: pointer; margin-top: 8px; text-align: center; }
+    .btn-primary { background: #1a73e8; color: #fff; }
+    .btn-primary:hover { background: #1557b0; }
+    .btn-primary:disabled { background: #dadce0; color: #80868b; cursor: default; }
+    .btn-secondary { background: #fff; color: #1a73e8; border: 1px solid #dadce0; }
+    .btn-secondary:hover { background: #f8f9fa; }
+
+    #loading { text-align: center; padding: 60px 0; color: #80868b; }
+    .spinner { display: inline-block; width: 24px; height: 24px; border: 3px solid #e8eaed;
+               border-top-color: #1a73e8; border-radius: 50%; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .empty { color: #80868b; font-style: italic; padding: 8px 0; }
+    .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px;
+             font-weight: 500; margin-left: 6px; }
+    .badge-ok { background: #e6f4ea; color: #137333; }
+    .badge-stale { background: #fce8e6; color: #c5221f; }
+
+    .status-bar { font-size: 12px; color: #5f6368; padding: 6px 0; min-height: 24px; }
+  </style>
+</head>
+<body>
+  <div id="loading">
+    <div class="spinner"></div>
+    <div style="margin-top:12px">Scanning document&hellip;</div>
+  </div>
+
+  <div id="content" style="display:none">
+    <h3>Sections</h3>
+    <div id="sections"></div>
+
+    <h3>
+      &sect; References
+      <span id="badge-ok" class="badge badge-ok" style="display:none"></span>
+      <span id="badge-stale" class="badge badge-stale" style="display:none"></span>
+    </h3>
+    <div id="references"></div>
+
+    <button id="updateBtn" class="btn btn-primary" onclick="applyUpdates()" style="display:none">
+      Update Selected References
+    </button>
+    <button class="btn btn-secondary" onclick="refresh()">Refresh</button>
+
+    <div id="status" class="status-bar"></div>
+  </div>
+
+  <script>
+    var data = null;
+
+    function load() {
+      document.getElementById('loading').style.display = 'block';
+      document.getElementById('content').style.display = 'none';
+      google.script.run
+        .withSuccessHandler(onData)
+        .withFailureHandler(onError)
+        .getSectionData();
+    }
+
+    function onData(d) {
+      data = d;
+      renderSections(d.sections);
+      renderReferences(d.references, d.sections);
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('content').style.display = 'block';
+    }
+
+    function onError(err) {
+      document.getElementById('loading').innerHTML =
+        '<div style="color:#c5221f">Error: ' + esc(err.message) + '</div>';
+    }
+
+    function renderSections(sections) {
+      var el = document.getElementById('sections');
+      if (sections.length === 0) {
+        el.innerHTML = '<p class="empty">No headings found.</p>';
+        return;
+      }
+      var html = '<ul class="section-list">';
+      for (var i = 0; i < sections.length; i++) {
+        var s = sections[i];
+        var indent = (s.level - 1) * 16;
+        html += '<li class="section-item" style="padding-left:' + indent + 'px">' +
+                '<span class="section-num">' + esc(s.number) + '</span> ' +
+                '<span class="section-text">' + esc(s.text) + '</span></li>';
+      }
+      html += '</ul>';
+      el.innerHTML = html;
+    }
+
+    function renderReferences(refs, sections) {
+      var el = document.getElementById('references');
+      var okBadge = document.getElementById('badge-ok');
+      var staleBadge = document.getElementById('badge-stale');
+      var updateBtn = document.getElementById('updateBtn');
+
+      var okCount = refs.filter(function(r) { return r.valid; }).length;
+      var staleCount = refs.length - okCount;
+
+      if (okCount > 0) { okBadge.textContent = okCount + ' valid'; okBadge.style.display = ''; }
+      else { okBadge.style.display = 'none'; }
+
+      if (staleCount > 0) { staleBadge.textContent = staleCount + ' stale'; staleBadge.style.display = ''; }
+      else { staleBadge.style.display = 'none'; }
+
+      if (refs.length === 0) {
+        el.innerHTML = '<p class="empty">No &sect; references found in document body.</p>';
+        updateBtn.style.display = 'none';
+        return;
+      }
+
+      updateBtn.style.display = '';
+      var html = '';
+      for (var i = 0; i < refs.length; i++) {
+        var r = refs[i];
+        var cls = r.valid ? '' : ' stale';
+        var ctx = esc(r.context).replace(esc(r.text), '<mark>' + esc(r.text) + '</mark>');
+
+        html += '<div class="ref-card' + cls + '">' +
+                '<div class="ref-context">' + ctx + '</div>' +
+                '<select data-index="' + i + '">' +
+                '<option value="">— no change —</option>';
+        for (var j = 0; j < sections.length; j++) {
+          var label = sections[j].number + '  ' + truncate(sections[j].text, 30);
+          html += '<option value="' + esc(sections[j].number) + '">' + esc(label) + '</option>';
+        }
+        html += '</select></div>';
+      }
+      el.innerHTML = html;
+    }
+
+    function applyUpdates() {
+      var selects = document.querySelectorAll('select[data-index]');
+      var updates = [];
+      for (var i = 0; i < selects.length; i++) {
+        var sel = selects[i];
+        var idx = parseInt(sel.getAttribute('data-index'));
+        if (sel.value) {
+          updates.push({ refIndex: idx, newNumber: sel.value });
+        }
+      }
+      if (updates.length === 0) {
+        showStatus('Select at least one reference to update.');
+        return;
+      }
+      document.getElementById('updateBtn').disabled = true;
+      document.getElementById('updateBtn').textContent = 'Updating…';
+      google.script.run
+        .withSuccessHandler(function(count) {
+          showStatus('Updated ' + count + ' reference(s).');
+          document.getElementById('updateBtn').disabled = false;
+          document.getElementById('updateBtn').textContent = 'Update Selected References';
+          load();
+        })
+        .withFailureHandler(function(err) {
+          showStatus('Error: ' + err.message);
+          document.getElementById('updateBtn').disabled = false;
+          document.getElementById('updateBtn').textContent = 'Update Selected References';
+        })
+        .updateReferences(updates);
+    }
+
+    function refresh() { load(); }
+
+    function showStatus(msg) {
+      var el = document.getElementById('status');
+      el.textContent = msg;
+      setTimeout(function() { el.textContent = ''; }, 4000);
+    }
+
+    function esc(s) {
+      var d = document.createElement('div');
+      d.textContent = s;
+      return d.innerHTML;
+    }
+
+    function truncate(s, n) {
+      return s.length > n ? s.substring(0, n) + '…' : s;
+    }
+
+    load();
+  </script>
+</body>
+</html>
